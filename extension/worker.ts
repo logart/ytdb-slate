@@ -92,6 +92,9 @@ export function isJudgementThreadType(type: unknown): type is (typeof JUDGEMENT_
 // The node test pins this copy to pi-ai's declaration.
 export const OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH = 64;
 
+export const WORKER_CODEMODE_DEADLINES = { defaultMinutes: 10, maximumHours: 3, suiteMinutes: 60 } as const;
+export const WORKER_CODEMODE_DEADLINE_GUIDANCE = `Codemode defaults to ${WORKER_CODEMODE_DEADLINES.defaultMinutes} minutes, with a ${WORKER_CODEMODE_DEADLINES.maximumHours} hour maximum. Set a longer deadline on line 1: // @options: {"timeout_ms": N}. Use ${WORKER_CODEMODE_DEADLINES.suiteMinutes} minutes for a whole test suite.`;
+
 // Configuration permission gates writing guidance in both role forms.
 // Judgement thread types receive the short form and reviewer charter.
 export const WORKER_PREAMBLE = [
@@ -104,6 +107,7 @@ export const WORKER_PREAMBLE = [
 	"and anything the orchestrator must know.",
 	"When codemode is available, use one script to run independent tool calls together, chain dependent calls, or filter large output.",
 	"Keep large intermediate data, such as copied text, in script variables instead of the context.",
+	WORKER_CODEMODE_DEADLINE_GUIDANCE,
 	"Pi waits for script capacity. If a codemode script fails or does not start, call still-needed tools directly instead of resubmitting the script, even if an error suggests a retry. Apply the independent-call rule above to direct calls. A script that started may already have caused tool effects. Check the available execution evidence before you act. Do not blindly repeat calls that already ran.",
 	"A script run by Slate's codemode tool can itself call only active tools. Another tool it calls, such as an MCP gateway, may forward to a deferred tool.",
 ].join(" ");

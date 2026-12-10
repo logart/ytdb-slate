@@ -25,6 +25,7 @@ async function worker(
   checkpointOnly = false,
   onReport?: (message: string) => void,
   successfulCompression = false,
+  testOnlyDefaultTimeoutMs?: number,
 ): Promise<void> {
   const root = mkdtempSync(join(tmpdir(), "wc-"));
   const env = { agent: process.env.PI_CODING_AGENT_DIR, offline: process.env.PI_OFFLINE, pool: process.env.PI_CODEMODE_MAX_WORKERS };
@@ -77,7 +78,7 @@ async function worker(
       const loader = new DefaultResourceLoader({ cwd: root, agentDir: join(root, 'agent'), settingsManager,
         noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true,
         additionalExtensionPaths: [fixture], extensionFactories: [{ name: WORKER_CODEMODE_COMPONENT_NAME,
-          factory: createWorkerCodemodeComponent(message => reports.push(message)) }] });
+          factory: createWorkerCodemodeComponent(message => reports.push(message), testOnlyDefaultTimeoutMs) }] });
       await loader.reload();
       const created = await createAgentSession({ cwd: root, agentDir: join(root, 'agent'), modelRuntime: host,
         model: ctx.model, tools: ['read', 'codemode', 'bridge', ...SLATE_TOOL_NAMES], resourceLoader: loader, settingsManager,
@@ -302,7 +303,7 @@ test("retained codemode executeTool cannot reach an inactive target after the sc
 });
 
 function checkpoint() {
-  type Event = { toolName: string; toolCallId: string; parentToolCallId?: string };
+  type Event = { toolName: string; toolCallId: string; parentToolCallId?: string; input?: { code: string } };
   type Handler = (event: Event) => { block: boolean; reason: string } | undefined;
   const handlers = new Map<string, Handler>();
   let owned = true;
@@ -314,7 +315,7 @@ function checkpoint() {
   } as unknown as ExtensionAPI);
   return {
     call: (toolName: string, toolCallId: string, parentToolCallId?: string) =>
-      handlers.get('tool_call')!({ toolName, toolCallId, parentToolCallId }),
+      handlers.get('tool_call')!({ toolName, toolCallId, parentToolCallId, input: { code: 'text(1);' } }),
     end: (toolCallId: string) => handlers.get('tool_result')?.({ toolName: 'codemode', toolCallId }),
     replace: () => { owned = false; },
   };
@@ -682,6 +683,35 @@ test("detached nested-only results do not set reminder evidence or rearm after a
       } finally { release.resolve(); }
     });
   } finally { release.resolve(); delete (globalThis as Record<symbol, unknown>)[symbol]; }
+});
+
+test("default deadline stops the reproduction through Pi and frees its slot", { timeout: 15000 }, async () => {
+  await worker("", async (session, _root, requests) => {
+    const code = `const a = "  // leading\\n  @Test\\n  // trailing\\n";
+let begin = a.lastIndexOf("\\n  @Test") + 1;
+while (a.slice(0, begin - 1).split("\\n").at(-1).startsWith("  //")) {
+  begin = a.lastIndexOf("\\n", begin - 2) + 1;
+}`;
+    const start = Date.now();
+    for (let i = 0; i < 2; i++) {
+      const output = await script(session, code);
+      assert.match(output, /Script timed out/);
+    }
+    assert.ok(Date.now() - start < 10000, "Pi ends the script before the outer test timeout");
+    const result = session.messages.find(message => message.role === "toolResult");
+    assert.equal(result?.role === "toolResult" && result.isError, true);
+    assert.match(await script(session, 'text("slot released");'), /slot released/);
+    assert.ok(requests.length >= 6, "worker continues with its context after the error");
+    for (const invalid of ['// @options: {"unknown": true}\ntext("must not run");',
+      '// @options: {"max_output_tokens": -1}\ntext("must not run");',
+      'text("must not run");\n// @options: {}']) {
+      assert.match(await script(session, invalid), /@options/);
+      const rejected = session.messages.filter(message => message.role === 'toolResult').at(-1)!;
+      assert.equal(rejected.role === 'toolResult' && rejected.isError, true);
+    }
+    const original = session.messages.find(message => message.role === "assistant" && message.content.some(part => part.type === "toolCall"));
+    assert.ok(original?.role === "assistant" && original.content.some(part => part.type === "toolCall" && part.arguments.code === code));
+  }, true, undefined, false, 500);
 });
 
 test("checkpoint blocks nested codemode through the real nested tool pipeline", { timeout: 20000 }, async () => {

@@ -48,6 +48,13 @@ By default worker threads load no project or discovered extensions. Slate suppli
 
 A script run by Slate's `codemode` tool can itself call only active tools. Another tool it calls, such as a Model Context Protocol (MCP) gateway, may forward to a deferred tool.
 
+Slate gives each worker `codemode` script a deadline, the time after which Pi stops the script.
+The default is 10 minutes and the maximum is 3 hours.
+Declare a longer deadline in milliseconds on line 1: `// @options: {"timeout_ms": N}`.
+Slate lowers a valid declared value above the maximum to 3 hours.
+The deadline bounds one script only.
+It does not bound a direct shell call, a model request, or the whole task.
+
 This key is a list of regex patterns that select extensions the **host session has already loaded** and load them into every worker too. Each pattern is matched **unanchored** (unlike `contextBudget.overrides`, which is anchored) against a load unit's recorded source spec (e.g. `npm:pi-web-search@1.3.1`), its load-unit path, or the entry path of any tool that unit contributes, so a bare package name matches:
 
 ```json
