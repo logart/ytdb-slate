@@ -685,32 +685,40 @@ test("detached nested-only results do not set reminder evidence or rearm after a
   } finally { release.resolve(); delete (globalThis as Record<symbol, unknown>)[symbol]; }
 });
 
-test("default deadline stops the reproduction through Pi and frees its slot", { timeout: 15000 }, async () => {
+test("default deadline stops the reproduction through Pi and frees its slot", { timeout: 15000 }, async (t) => {
   await worker("", async (session, _root, requests) => {
-    const code = `const a = "  // leading\\n  @Test\\n  // trailing\\n";
+    const onAbort = () => { void session.abort(); };
+    t.signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      t.signal.throwIfAborted();
+      const code = `const a = "  // leading\\n  @Test\\n  // trailing\\n";
 let begin = a.lastIndexOf("\\n  @Test") + 1;
 while (a.slice(0, begin - 1).split("\\n").at(-1).startsWith("  //")) {
   begin = a.lastIndexOf("\\n", begin - 2) + 1;
 }`;
-    const start = Date.now();
-    for (let i = 0; i < 2; i++) {
-      const output = await script(session, code);
-      assert.match(output, /Script timed out/);
+      const start = Date.now();
+      for (let i = 0; i < 2; i++) {
+        const output = await script(session, code);
+        assert.match(output, /Script timed out/);
+      }
+      assert.ok(Date.now() - start < 10000, "Pi ends the script before the outer test timeout");
+      const result = session.messages.find(message => message.role === "toolResult");
+      assert.equal(result?.role === "toolResult" && result.isError, true);
+      assert.match(await script(session, 'text("slot released");'), /slot released/);
+      assert.ok(requests.length >= 6, "worker continues with its context after the error");
+      for (const invalid of ['// @options: {"unknown": true}\ntext("must not run");',
+        '// @options: {"max_output_tokens": -1}\ntext("must not run");',
+        'text("must not run");\n// @options: {}']) {
+        assert.match(await script(session, invalid), /@options/);
+        const rejected = session.messages.filter(message => message.role === 'toolResult').at(-1)!;
+        assert.equal(rejected.role === 'toolResult' && rejected.isError, true);
+      }
+      const original = session.messages.find(message => message.role === "assistant" && message.content.some(part => part.type === "toolCall"));
+      assert.ok(original?.role === "assistant" && original.content.some(part => part.type === "toolCall" && part.arguments.code === code));
+    } finally {
+      t.signal.removeEventListener("abort", onAbort);
+      await session.abort();
     }
-    assert.ok(Date.now() - start < 10000, "Pi ends the script before the outer test timeout");
-    const result = session.messages.find(message => message.role === "toolResult");
-    assert.equal(result?.role === "toolResult" && result.isError, true);
-    assert.match(await script(session, 'text("slot released");'), /slot released/);
-    assert.ok(requests.length >= 6, "worker continues with its context after the error");
-    for (const invalid of ['// @options: {"unknown": true}\ntext("must not run");',
-      '// @options: {"max_output_tokens": -1}\ntext("must not run");',
-      'text("must not run");\n// @options: {}']) {
-      assert.match(await script(session, invalid), /@options/);
-      const rejected = session.messages.filter(message => message.role === 'toolResult').at(-1)!;
-      assert.equal(rejected.role === 'toolResult' && rejected.isError, true);
-    }
-    const original = session.messages.find(message => message.role === "assistant" && message.content.some(part => part.type === "toolCall"));
-    assert.ok(original?.role === "assistant" && original.content.some(part => part.type === "toolCall" && part.arguments.code === code));
   }, true, undefined, false, 500);
 });
 
